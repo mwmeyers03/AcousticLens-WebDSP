@@ -1,158 +1,47 @@
-# AcousticLens — Real-Time DSP Studio
+# AcousticLens · Real-time DSP studio
 
-A real-time, **zero-dependency** browser DSP toolchain built with the
-**Web Audio API** and vanilla JavaScript.  No bundler, no npm install, no
-external DSP libraries — open `index.html` and go.
+A browser signal chain with a canvas patch editor, generated reference tones, spectrogram, interactive FIR designer, output recording and numerical exports. Audio is processed locally with Web Audio and JavaScript. No build or external DSP package is required.
 
-> **Live demo** → deploy with one click to GitHub Pages or Vercel (see below).
+## A repeatable listening test
 
----
+1. Open `index.html` and select **Play test tones** at a comfortable output level. The synthetic signal combines a 440 Hz sine at amplitude 0.08 with a 4 kHz sine at 0.04, with short fades. Enable **Loop** for a longer comparison. This replaces the loaded playback buffer.
+2. The initial chain is Source → FIR → Output. All-pass leaves both tones audible. The reported peak should be close to 440 Hz.
+3. Select **1 kHz high-pass**. The remaining tone should be close to 4 kHz. Select **1 kHz low-pass** to isolate the lower tone. Draw on the response plot for a custom filter.
+4. Choose **Export last spectrum CSV** during playback to inspect 1,025 bins or **Export taps CSV** to inspect the 2,048 real coefficients. Export after playback starts to use the device sample rate. Before audio startup the editor assumes 44.1 kHz.
+5. Add blocks using the toolbar and drag an output circle to an input circle. Double-click blocks to edit parameters. Right-click a wire or removable block to delete it. Reset Chain restores a direct Source → Output connection. Reconnect an FIR in series to hear the designer again. A parallel dry connection also passes unfiltered sound.
 
-## Features
+For a local server, run `python -m http.server 8080 --bind 127.0.0.1` and open [localhost](http://localhost:8080/). Microphone capture requires a secure context and permission. Live mic playback starts muted to limit feedback. **Monitor mic** routes it to the speakers. Use headphones. The analyser and recorder tap the signal before that monitor switch. Recording uses the format provided by the browser. A finished recording stays in memory until another take or a reload.
 
-| Phase | What it does | Standards |
-|-------|-------------|-----------|
-| **1 — STFT Spectrogram** | Captures live microphone audio, applies a **Hamming window** (Harris 1978), runs a hand-written **Cooley–Tukey radix-2 DIT FFT** (N = 2048), and renders a scrolling colour spectrogram on an HTML5 Canvas | Nyquist-Shannon 1949, Harris 1978 |
-| **2 — FIR Filter Designer** | Draw any magnitude response curve on a logarithmic canvas; the app converts it to FIR coefficients via **IFFT frequency-sampling** and loads them into a `ConvolverNode` in real time | IEEE Std 1188-1996, Oppenheim §7.6 |
-| **3 — Analysis Metrics** | Displays real-time **SNR** and **ENOB** per IEEE Std 1241-2010, with an **A-weighting** biquad filter derived from the IEC 61672-1:2013 / ISO 226:2023 equal-loudness standard | IEEE 1241-2010, IEC 61672-1:2013, ISO 226:2023 |
+## What the numbers mean
 
----
+- The analyser supplies a 2,048-sample mono time-domain frame. Hamming tapering precedes the in-place radix-2 FFT. The frequency increment is sample rate / 2,048, or 23.4375 Hz at 48 kHz.
+- Peak frequency uses a three-bin parabola through the logarithmic magnitudes around the strongest non-DC bin. This is an estimate for an isolated sinusoid. A frequency between two bins, closely spaced tones and transient signals can bias the readout. Spectra below the display floor have no reported peak.
+- Peak bin amplitude uses the coherent gain of the actual finite window. The divisor is half the window sum for paired bins and the full sum for DC and Nyquist. These two endpoints have no distinct negative-frequency partner. Off-bin tones retain scalloping loss.
+- RMS uses the original frame, with a digital reference amplitude of one. A full-scale sine has RMS near −3.01 dBFS. There is no microphone sensitivity calibration, sound pressure reading or ADC specification inferred from arbitrary playback.
+- Each spectrogram row takes the maximum over its assigned frequency bins. Every bin contributes once. Columns update on animation frames, so horizontal position is not a fixed time base. The CSV contains the full last spectrum, independent of display resolution.
 
-## Project Structure
+## Filter construction
 
-```
-AcousticLens-WebDSP/
-├── index.html          ← UI (three-panel layout, zero framework)
-├── dsp_core.js         ← All DSP math from scratch (FFT, IFFT, windowing,
-│                          A-weighting, SNR, ENOB, colour mapping)
-├── app.js              ← Web Audio API routing + Canvas rendering
-├── vercel.json         ← Vercel static-site deployment config
-├── .nojekyll           ← Disables Jekyll on GitHub Pages
-└── .github/
-    └── workflows/
-        └── deploy.yml  ← GitHub Actions → GitHub Pages auto-deploy
-```
+The drawing specifies gain in [0, 1] on the nonnegative FFT bins. Reflecting it creates a real, even frequency response. Multiplication by (−1)ᵏ shifts the impulse by N/2 samples without adding an imaginary Nyquist component. Applying a periodic Hann taper in time is equivalent to smoothing adjacent requested gains with weights ¼, ½, ¼ on the DFT grid.
 
----
+This preserves a flat gain, including silence or a deliberate −6 dB response, without dividing by a near-zero DC term. At 48 kHz each connected FIR adds a nominal 21.33 ms of group delay. The context, hardware and other blocks add separate latency. Changes replace the impulse directly, so quick edits can produce audible discontinuities. Each FIR block owns a separate ConvolverNode and shares the current coefficient buffer. Browser convolver normalization is disabled.
 
-## 🚀 Deploy for Free
+## Validation
 
-### Option A — GitHub Pages (automatic)
+Run `node --test tests/dsp.test.cjs` using a modern Node release. No npm install is required.
 
-1. **Fork or push** this repository to your GitHub account.
-2. Go to **Settings → Pages**.
-3. Under *Source*, choose **GitHub Actions**.
-4. The included workflow (`.github/workflows/deploy.yml`) runs automatically
-   on every push to `main` / `master` and publishes the site.
-5. Your live URL will be:
-   ```
-   https://<your-username>.github.io/<repo-name>/
-   ```
+The suite checks the FFT against a direct complex DFT, inverse round trips, malformed transforms, endpoint scaling, silence, off-bin interpolation at three sample rates, display-band coverage for every possible peak bin, constant-gain impulse responses and the frequency-domain smoothing identity.
 
-> **Important:** GitHub Pages serves over **HTTPS**, which is required for
-> `getUserMedia()` (microphone access).  The site will **not** work over plain
-> HTTP — always use the `https://` URL.
+In muted headless Edge, the generated pair produced about 439.7 Hz on all-pass, 3999.6 Hz on high-pass and 439.6 Hz on low-pass. Small differences are expected between frames. CSV exports contained 2,048 taps and 1,025 spectrum values plus headers. A local recording produced a non-empty download. These checks are synthetic signal-path tests. Physical microphone response and device latency require separate measurements.
 
----
+## Source map
 
-### Option B — Vercel (zero-config)
+| File | Responsibility |
+| --- | --- |
+| `dsp_core.js` | FFT, windowing, FIR design, spectral estimation and display pooling |
+| `pipeline.js` | Block definitions, patching, pointer interactions and graph snapshots |
+| `app.js` | Browser audio routing, controls, device rates, CSV exports and recording |
+| `visualizer.js` | Waveform and animated spectrum views |
+| `index.html` | Static interface, local scripts and styles |
 
-1. [Sign up for Vercel](https://vercel.com) (free Hobby plan).
-2. Click **Add New → Project** and import this GitHub repository.
-3. Vercel auto-detects the static site — click **Deploy**.
-4. Your live URL will be:
-   ```
-   https://<project-name>.vercel.app
-   ```
-
-The included `vercel.json` sets security headers (CSP, Permissions-Policy)
-and enables `cleanUrls` so `/index` works alongside `/index.html`.
-
----
-
-### Option C — Netlify
-
-1. [Sign up for Netlify](https://netlify.com) (free Starter plan).
-2. Drag-and-drop the repository folder onto the Netlify dashboard, **or**
-   connect via GitHub and deploy automatically.
-3. No configuration file is required; Netlify detects `index.html` at the
-   root automatically.
-
----
-
-### Option D — Run locally
-
-Because `getUserMedia()` requires a **secure context**, you cannot simply
-open `index.html` as a `file://` URL in most browsers.  Use any local
-HTTPS/HTTP server:
-
-```bash
-# Python 3 (simplest)
-python3 -m http.server 8080
-# → open http://localhost:8080
-
-# Node.js (npx, no install needed)
-npx serve .
-# → open http://localhost:3000
-
-# Node.js http-server
-npx http-server -p 8080
-```
-
-Chrome and Edge allow `getUserMedia()` on `localhost` over plain HTTP, so
-the Python / Node.js options above work for local development.
-
----
-
-## Browser Requirements
-
-| Requirement | Why |
-|------------|-----|
-| **HTTPS** (or `localhost`) | `getUserMedia()` requires a secure context (W3C Media Capture API) |
-| Chrome 66+, Edge 79+, Firefox 76+, Safari 14.1+ | Web Audio API `AudioContext`, `ConvolverNode`, `getFloatTimeDomainData()` |
-| Microphone permission | User must click **Allow** when prompted |
-
----
-
-## Architecture & DSP Notes
-
-### Nyquist-Shannon Theorem
-On start, `initAudioContext()` verifies `fs ≥ 2 × 20 000 Hz = 40 kHz`.
-The Web Audio API defaults to 44 100 Hz or 48 000 Hz, both of which satisfy
-the theorem.  A hard error is thrown if the hardware sample rate is lower.
-
-### Hamming Window
-`w(n) = 0.54 − 0.46 · cos(2πn / (N−1))`  
-Applied before the FFT to reduce spectral leakage; provides ≈ 41 dB
-side-lobe attenuation (Harris 1978).
-
-### Cooley–Tukey FFT
-Iterative radix-2 DIT, O(N log N), no external library.  Input N must be a
-power of 2.  The Hamming window coherent-gain correction is applied so the
-displayed dBFS values are amplitude-accurate.
-
-### A-Weighting Filter (Phase 3)
-Three cascaded biquad sections derived from the IEC 61672-1:2013 analog
-prototype via the bilinear transform with frequency pre-warping.  Gain is
-normalised to exactly 0 dB at 1 kHz (verified by the unit tests).
-
-### FIR Filter Designer (Phase 2)
-Frequency-sampling method: the user-drawn curve is treated as a Hermitian-
-symmetric frequency-domain specification; IFFT + Hamming window + DC-gain
-normalisation produces the impulse response loaded into the `ConvolverNode`.
-
----
-
-## References
-
-| Standard / Paper | Topic |
-|-----------------|-------|
-| Shannon, *Proc. IRE* 1949; Nyquist, *AIEE Trans.* 1928 | Sampling theorem |
-| Cooley & Tukey, *Math. Comp.* 1965 | Radix-2 FFT algorithm |
-| Harris, *Proc. IEEE* 1978 | Window functions for DFT |
-| IEEE Std 1241-2010 | ADC test methods (SNR, ENOB) |
-| IEC 61672-1:2013 | A-weighting filter specification |
-| ISO 226:2023 | Equal-loudness contours |
-| Oppenheim & Schafer, *DTSP* 3rd ed. | IFFT identity, bilinear transform |
-| IEEE Std 1188-1996 | FIR filter measurement |
-
+The existing Pages workflow publishes the repository root on a push to the default branch when GitHub Pages is enabled. Keep personal audio and test captures outside the repository.

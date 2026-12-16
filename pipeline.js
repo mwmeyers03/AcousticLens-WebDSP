@@ -194,8 +194,11 @@ class PipelineEditor {
         this._outputBlock = this._createBlock('OUTPUT', cw - 30 - this.BW, ch / 2 - this.BH / 2);
         this.blocks.push(this._sourceBlock, this._outputBlock);
 
-        // Wire SOURCE → OUTPUT by default
-        this.connections.push({ fromId: this._sourceBlock.id, toId: this._outputBlock.id });
+        // Start with an all-pass FIR so the drawing surface works immediately.
+        const fir = this._createBlock('FIR', (cw - this.BW) / 2, (ch - this.BH) / 2);
+        this.blocks.push(fir);
+        this.connections.push({ fromId: this._sourceBlock.id, toId: fir.id },
+                              { fromId: fir.id, toId: this._outputBlock.id });
 
         this._bindEvents();
         this._render();
@@ -390,7 +393,9 @@ class PipelineEditor {
             };
         };
 
-        c.addEventListener('mousedown', (e) => {
+        c.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || !e.isPrimary) return;
+            c.setPointerCapture(e.pointerId);
             const { x, y } = pos(e);
             const port = this._hitPort(x, y);
             if (port && port.type === 'output') {
@@ -412,18 +417,20 @@ class PipelineEditor {
             this._render();
         });
 
-        c.addEventListener('mousemove', (e) => {
+        c.addEventListener('pointermove', (e) => {
+            if (!e.isPrimary) return;
             const { x, y } = pos(e);
             this._mousePos   = { x, y };
             this._hoveredPort = this._hitPort(x, y);
             if (this._dragging) {
-                this._dragging.block.x = x - this._dragging.ox;
-                this._dragging.block.y = y - this._dragging.oy;
+                this._dragging.block.x = Math.max(10,Math.min(c.width-this.BW-10,x-this._dragging.ox));
+                this._dragging.block.y = Math.max(0,Math.min(c.height-this.BH,y-this._dragging.oy));
             }
             this._render();
         });
 
-        c.addEventListener('mouseup', (e) => {
+        c.addEventListener('pointerup', (e) => {
+            if (!e.isPrimary) return;
             const { x, y } = pos(e);
             if (this._connecting) {
                 const port = this._hitPort(x, y);
@@ -466,8 +473,8 @@ class PipelineEditor {
             if (conn) this.removeConnection(conn);
         });
 
-        // Prevent context menu eating the event before our handler
-        c.addEventListener('mouseout', () => {
+        c.addEventListener('pointercancel', () => {
+            this._dragging = null;
             if (this._connecting) { this._connecting = null; this._render(); }
         });
     }

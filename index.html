@@ -341,6 +341,10 @@
     /* ── Recording indicator ─────────────────────────────────────────────── */
     @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
     .recording-dot { display: inline-block; animation: blink 1s infinite; color: var(--red); }
+      .panel-title,.controls,.viz-controls{flex-wrap:wrap;gap:8px}
+    #btn-reference{border-color:var(--cyan);color:var(--cyan)}
+    #filter-info{color:var(--cyan)}
+    @media(max-width:620px){.metrics{grid-template-columns:1fr 1fr} .panel{padding:12px} body{padding:10px} #block-params-modal{min-width:0;width:94vw} .metric-value{font-size:1rem}}
   </style>
 </head>
 <body>
@@ -360,8 +364,10 @@
 <div class="panel">
   <div class="panel-title">Audio Source</div>
   <div class="controls">
+    <button id="btn-reference">▶ Play test tones</button>
     <button id="btn-start-mic">🎤&nbsp; Start Mic</button>
     <button id="btn-stop-mic" disabled>■&nbsp; Stop Mic</button>
+    <label><input type="checkbox" id="monitor"> Monitor mic (headphones)</label>
     <span class="ctrl-sep"></span>
     <button id="btn-load-file">📁&nbsp; Load File…</button>
     <input type="file" id="file-input" accept="audio/*" hidden>
@@ -472,20 +478,24 @@
   <canvas id="fir-canvas" width="1024" height="180"
           aria-label="FIR filter designer — draw the desired frequency response"></canvas>
   <div class="controls" style="margin-top:7px;">
+    <button data-fir="low">1 kHz low-pass</button>
+    <button data-fir="high">1 kHz high-pass</button>
+    <button id="save-fir">Export taps CSV</button>
     <button id="btn-apply-fir">⚙&nbsp; Apply FIR</button>
     <button id="btn-reset-fir">↺&nbsp; Reset All-Pass</button>
   </div>
   <p class="fir-hint">
-    Draw the desired magnitude response. Applied via IFFT (frequency-sampling method, IEEE&nbsp;1188-1996)
-    into the FIR block in the signal chain.
+    Compare the 440 Hz and 4 kHz test tones through the two filters. Draw a custom gain curve to change the response in every connected FIR block.
+    <br><span id="filter-info">Before playback, the editor assumes 44,100 Hz. Starting audio selects the device rate.</span>
   </p>
 </div>
 
 <!-- ── Phase 3: Analysis Metrics ─────────────────────────────────────────────── -->
 <div class="panel">
   <div class="panel-title">
-    Standards-Compliant Analysis
-    <span>A-weighting: IEC&nbsp;61672-1:2013 &nbsp;·&nbsp; SNR/ENOB: IEEE&nbsp;Std&nbsp;1241-2010</span>
+    Output measurements
+    <span>Unweighted · peak and frame RMS · no calibration</span>
+    <button id="save-spectrum" disabled>Export last spectrum CSV</button>
   </div>
   <div class="metrics">
     <div class="metric-card">
@@ -493,12 +503,12 @@
       <div class="metric-value" id="peak-freq-value">— Hz</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">SNR (IEEE&nbsp;1241)</div>
-      <div class="metric-value" id="snr-value">— dB</div>
+      <div class="metric-label">Peak bin amplitude</div>
+      <div class="metric-value" id="bin-value">—</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">ENOB (IEEE&nbsp;1241)</div>
-      <div class="metric-value" id="enob-value">— bits</div>
+      <div class="metric-label">Frame RMS</div>
+      <div class="metric-value" id="rms-value">—</div>
     </div>
     <div class="metric-card">
       <div class="metric-label">Sample Rate (f<sub>s</sub>)</div>
@@ -510,7 +520,6 @@
 <!-- ── Footer ──────────────────────────────────────────────────────────────── -->
 <footer>
   AcousticLens &nbsp;·&nbsp; No external DSP libraries &nbsp;·&nbsp; Vanilla JS &nbsp;·&nbsp; Web Audio API<br>
-  References: IEEE Std 1241-2010 &nbsp;·&nbsp; IEC 61672-1:2013 &nbsp;·&nbsp; ISO 226:2023 &nbsp;·&nbsp;
   Harris 1978 (Proc. IEEE) &nbsp;·&nbsp; Cooley &amp; Tukey 1965 &nbsp;·&nbsp; Shannon 1949
 </footer>
 

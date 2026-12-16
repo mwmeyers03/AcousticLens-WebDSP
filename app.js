@@ -16,10 +16,9 @@
  *     masterAnalyser.getFloatTimeDomainData()
  *       → Hamming window → FFT → |X[k]|_dBFS
  *         → spectrogram column render
- *         → SNR / ENOB display
+ *         → interpolated peak, RMS and spectral amplitude display
  *
- *   Standards: IEEE 1241-2010 · IEC 61672-1:2013 · ISO 226:2023
- *              W3C Web Audio API · W3C Media Capture and Streams API
+ *   Exploratory digital measurements. No acoustic calibration.
  */
 
 'use strict';
@@ -46,7 +45,9 @@ let animFrameId     = null;   // requestAnimationFrame handle
 let isRunning       = false;  // Whether the processFrame loop is active
 
 // FIR convolver — loaded by the FIR designer; inserted when a FIR block exists
-let firConvolver    = null;
+let firBuffer = null;
+let lastSpectrum = null;
+let playback = null;
 
 // Pipeline audio nodes — map of block id → AudioNode
 let pipelineNodes   = new Map();
@@ -58,10 +59,10 @@ let mediaRecorder   = null;
 let recorderChunks  = [];
 let recorderDest    = null;   // MediaStreamDestinationNode
 
-// Pre-computed window + A-weighting
+// Pre-computed window
 let hammingWin      = null;
 let hammingCG       = 1.0;
-let aWeightSections = null;
+
 
 // FIR designer state
 let firMagnitude    = null;    // Float64Array[N/2+1]
@@ -96,6 +97,7 @@ function initAudioContext() {
 
     if (fs < 2 * F_MAX_HZ) {
         audioCtx.close();
+        audioCtx = null;
         throw new Error(
             `Nyquist violation: fs=${fs} Hz < 2·f_max=${2 * F_MAX_HZ} Hz.`
         );
@@ -109,8 +111,13 @@ function initAudioContext() {
     // Pre-compute window
     hammingWin      = DSPCore.hammingWindow(FFT_SIZE);
     hammingCG       = DSPCore.windowCoherentGain(hammingWin);
-    aWeightSections = DSPCore.computeAWeightingCoefficients(fs);
 
+
+    // Preserve frequency in Hz when the device differs from the preview rate.
+    if (firMagnitude && fs !== 44100) {
+        const original = firMagnitude;
+        firMagnitude = original.map((_,k) => original[Math.min(original.length - 1, Math.round(k * fs / 44100))]);
+    }
     firFMax     = fs / 2;
     firLogRatio = Math.log(firFMax / FIR_F_MIN);
 
@@ -118,12 +125,13 @@ function initAudioContext() {
     masterAnalyser                      = audioCtx.createAnalyser();
     masterAnalyser.fftSize              = FFT_SIZE;
     masterAnalyser.smoothingTimeConstant = 0;
-    masterAnalyser.connect(audioCtx.destination);
+    playback = audioCtx.createGain();
+    playback.connect(audioCtx.destination);
+    masterAnalyser.connect(playback);
 
-    // FIR convolver — identity until the FIR designer paints it
-    firConvolver          = audioCtx.createConvolver();
-    firConvolver.normalize = false;
-    _setIdentityFIR();
+    // Honor any drawing made before browser audio activation.
+    applyFIRFilter();
+    _drawFIRCurve();
 
     // Wire visualizer to the master analyser
     if (visualizer) visualizer.setAnalyser(masterAnalyser);
@@ -202,7 +210,8 @@ function _buildAudioGraph(spec) {
 
     // Ensure masterAnalyser → destination (it may have been disconnected above)
     try { masterAnalyser.disconnect(); } catch (_) {}
-    masterAnalyser.connect(audioCtx.destination);
+    playback.gain.value = mediaStream && !document.getElementById('monitor').checked ? 0 : 1;
+    masterAnalyser.connect(playback);
     if (recorderDest) masterAnalyser.connect(recorderDest);
 }
 
@@ -297,8 +306,12 @@ function _createNodeForBlock(block) {
             return n;
         }
 
-        case 'FIR':
-            return firConvolver;
+        case 'FIR': {
+            const node = audioCtx.createConvolver();
+            node.normalize = false;
+            node.buffer = firBuffer;
+            return node;
+        }
 
         case 'STEREO_PANNER': {
             const n   = audioCtx.createStereoPanner();
@@ -324,6 +337,7 @@ async function startMicrophone() {
         video: false,
     });
     if (audioCtx.state === 'suspended') await audioCtx.resume();
+    stopFilePlayback();
     _connectSource(audioCtx.createMediaStreamSource(mediaStream));
     console.info('[AcousticLens] Microphone connected.');
 }
@@ -356,7 +370,9 @@ async function loadAudioFile(file) {
     if (!audioCtx) initAudioContext();
     if (audioCtx.state === 'suspended') await audioCtx.resume();
 
-    audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+    const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+    if (!mediaStream) stopFilePlayback();
+    audioBuffer = decoded;
     if (progress) progress.style.display = 'none';
     _setText('file-info',
         `✓ ${file.name}  ·  ${audioBuffer.numberOfChannels}ch  ·  ` +
@@ -378,13 +394,14 @@ function playAudioFile() {
     bufSrc.buffer = audioBuffer;
     bufSrc.loop   = document.getElementById('chk-loop').checked;
     bufSrc.onended = () => {
-        if (!bufSrc.loop) {
+        if (!bufSrc.loop && sourceNode === bufSrc) {
             _setStatus('■ File ended', '#8b949e');
             document.getElementById('btn-play-file').disabled  = false;
             document.getElementById('btn-stop-file').disabled  = true;
             isRunning = false;
         }
     };
+    if (audioCtx.state === "suspended") audioCtx.resume();
     bufSrc.start();
     _connectSource(bufSrc);
 
@@ -398,7 +415,7 @@ function stopFilePlayback() {
         try { sourceNode.stop(); } catch (_) {}
     }
     _disconnectSource();
-    document.getElementById('btn-play-file').disabled  = false;
+    document.getElementById('btn-play-file').disabled  = !audioBuffer;
     document.getElementById('btn-stop-file').disabled  = true;
 }
 
@@ -430,30 +447,29 @@ function startRecording() {
 }
 
 function stopRecording() {
-    if (!mediaRecorder) return;
-    mediaRecorder.stop();
+    if (!mediaRecorder || mediaRecorder.state === "inactive") return;
     mediaRecorder.onstop = () => {
-        document.getElementById('btn-download-rec').disabled = false;
+        document.getElementById('btn-download-rec').disabled = !recorderChunks.length;
+        document.getElementById('btn-record-out').disabled = false;
         console.info(`[AcousticLens] Recording stopped. ${recorderChunks.length} chunks.`);
     };
+    mediaRecorder.stop();
     if (recorderDest) {
         try { masterAnalyser.disconnect(recorderDest); } catch (_) {}
         recorderDest = null;
     }
-    document.getElementById('btn-record-out').disabled  = false;
     document.getElementById('btn-stop-record').disabled = true;
     _setStatus('■ Stopped', '#f44336');
 }
 
 function downloadRecording() {
     if (!recorderChunks.length) return;
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus' : 'audio/ogg';
+    const mime = recorderChunks[0].type || mediaRecorder.mimeType;
     const blob = new Blob(recorderChunks, { type: mime });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a');
     a.href     = url;
-    a.download = `acousticlens-recording-${Date.now()}-${Math.floor(Math.random() * 1e6)}.${mime.includes('webm') ? 'webm' : 'ogg'}`;
+    a.download = `acousticlens-recording-${Date.now()}-${Math.floor(Math.random() * 1e6)}.${mime.includes('webm') ? 'webm' : mime.includes('mp4') ? 'm4a' : 'ogg'}`;
     a.click();
     URL.revokeObjectURL(url);
 }
@@ -473,7 +489,9 @@ function processFrame() {
     const magnitudeDb = DSPCore.computeMagnitudeDb(re, im, hammingCG);
 
     _renderSpectrogramColumn(magnitudeDb);
-    _updateAnalysisDisplay(magnitudeDb);
+    lastSpectrum = magnitudeDb;
+    document.getElementById('save-spectrum').disabled = false;
+    _updateAnalysisDisplay(magnitudeDb, timeData);
 
     animFrameId = requestAnimationFrame(processFrame);
 }
@@ -500,10 +518,9 @@ function _renderSpectrogramColumn(magnitudeDb) {
         data.copyWithin(rowOff, rowOff + 4, rowOff + rowStride);
     }
 
-    const bins = magnitudeDb.length;
+    const bands = DSPCore.displayBands(magnitudeDb, H);
     for (let row = 0; row < H; row++) {
-        const binIndex = Math.round((H - 1 - row) * (bins - 1) / (H - 1));
-        const db       = magnitudeDb[Math.min(binIndex, bins - 1)];
+        const db = bands[H - 1 - row];
         const { r, g, b } = DSPCore.magnitudeToColor(db, MIN_DB, MAX_DB);
         const off = (row * W + W - 1) * 4;
         data[off]     = r;
@@ -529,10 +546,13 @@ function _drawSpectrogramAxes() {
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth   = 1;
 
+    let lastLabel = H + 20;
     for (const f of [100, 500, 1000, 2000, 5000, 10000, 20000]) {
         if (f > fNyquist) continue;
         const row = H - 1 - Math.round((f / fNyquist) * (H - 1));
         ctx.beginPath();
+        if (lastLabel - row < 13) continue;
+        lastLabel = row;
         ctx.moveTo(0,  row + 0.5);
         ctx.lineTo(32, row + 0.5);
         ctx.stroke();
@@ -551,17 +571,13 @@ function _drawSpectrogramAxes() {
 
 // ─── 8. Analysis Metrics ──────────────────────────────────────────────────────
 
-function _updateAnalysisDisplay(magnitudeDb) {
-    const fs = audioCtx ? audioCtx.sampleRate : 44100;
-    const { snrDb, peakBin } = DSPCore.computeSNR(magnitudeDb);
-    const enob   = DSPCore.computeENOB(snrDb);
-    const peakHz = peakBin * fs / FFT_SIZE;
-
-    _setText('snr-value',      `${snrDb.toFixed(1)} dB`);
-    _setText('enob-value',     `${enob.toFixed(2)} bits`);
-    _setText('peak-freq-value',
-        peakHz < 1000 ? `${peakHz.toFixed(0)} Hz` : `${(peakHz / 1000).toFixed(2)} kHz`
-    );
+function _updateAnalysisDisplay(magnitudeDb, samples) {
+    const peak = DSPCore.peakEstimate(magnitudeDb, audioCtx.sampleRate);
+    let energy = 0;
+    for (const x of samples) energy += x * x;
+    _setText('rms-value', energy > 0 ? (10 * Math.log10(energy / samples.length)).toFixed(1) + ' dBFS' : '—');
+    _setText('bin-value', peak ? peak.binDb.toFixed(1) + ' dBFS' : '—');
+    _setText('peak-freq-value', peak ? peak.hz.toFixed(1) + ' Hz' : '—');
 }
 
 // ─── 9. FIR Filter Designer ────────────────────────────────────────────────────
@@ -575,20 +591,27 @@ function initFIRDesigner(canvas) {
 
     _drawFIRCurve();
 
+    let previous = null;
     const onPointerMove = (e) => {
         if (!isDrawing) return;
         const pos = _canvasPos(canvas, e);
-        _paintFIRAtPos(pos.x, pos.y, canvas.width, canvas.height);
+        const start = previous || pos;
+        const steps = Math.max(1, Math.ceil(Math.abs(pos.x - start.x) * 2));
+        for (let i = 1; i <= steps; i++) {
+            _paintFIRAtPos(start.x + (pos.x-start.x)*i/steps, start.y + (pos.y-start.y)*i/steps,
+                           canvas.width, canvas.height);
+        }
+        previous = pos;
         _drawFIRCurve();
     };
 
-    canvas.addEventListener('mousedown', (e) => { isDrawing = true; onPointerMove(e); });
+    canvas.addEventListener('mousedown', (e) => { previous = null; isDrawing = true; onPointerMove(e); });
     canvas.addEventListener('mousemove', onPointerMove);
     canvas.addEventListener('mouseup',   () => { isDrawing = false; applyFIRFilter(); });
-    canvas.addEventListener('mouseleave',() => { isDrawing = false; });
+    canvas.addEventListener('mouseleave',() => { if (isDrawing) applyFIRFilter(); isDrawing = false; });
 
     canvas.addEventListener('touchstart', (e) => {
-        e.preventDefault(); isDrawing = true; onPointerMove(e.touches[0]);
+        e.preventDefault(); previous = null; isDrawing = true; onPointerMove(e.touches[0]);
     }, { passive: false });
     canvas.addEventListener('touchmove', (e) => {
         e.preventDefault(); onPointerMove(e.touches[0]);
@@ -675,42 +698,48 @@ function _drawFIRCurve() {
 }
 
 function applyFIRFilter() {
-    if (!firConvolver || !audioCtx || !firMagnitude) return;
-    const N  = FFT_SIZE;
-    const re = new Float64Array(N);
-    const im = new Float64Array(N);
-
-    re[0] = firMagnitude[0];
-    im[0] = 0.0;
-    for (let k = 1; k <= N / 2; k++) {
-        const mag = firMagnitude[Math.min(k, firMagnitude.length - 1)];
-        const phi = -Math.PI * k * (N - 1) / N;
-        re[k]     =  mag * Math.cos(phi);
-        im[k]     =  mag * Math.sin(phi);
-        re[N - k] =  re[k];
-        im[N - k] = -im[k];
+    if (!audioCtx || !firMagnitude) return;
+    const impulse = DSPCore.designFIR(firMagnitude);
+    const ir = audioCtx.createBuffer(1, impulse.length, audioCtx.sampleRate);
+    ir.copyToChannel(Float32Array.from(impulse), 0);
+    firBuffer = ir;
+    // Give each FIR its own node. Sharing one convolver across blocks
+    // could turn a cascade into a feedback loop.
+    for (const block of currentPipeline?.blocks ?? []) {
+        if (block.type === 'FIR') {
+            const node = pipelineNodes.get(block.id);
+            if (node) node.buffer = ir;
+        }
     }
-
-    DSPCore.ifft(re, im);
-
-    const win = DSPCore.hammingWindow(N);
-    let dcGain = 0.0;
-    for (let n = 0; n < N; n++) { re[n] *= win[n]; dcGain += re[n]; }
-    if (Math.abs(dcGain) > 1e-10) {
-        for (let n = 0; n < N; n++) re[n] /= dcGain;
-    }
-
-    const irBuf = audioCtx.createBuffer(1, N, audioCtx.sampleRate);
-    irBuf.copyToChannel(new Float32Array(re), 0);
-    firConvolver.buffer = irBuf;
-    console.info(`[AcousticLens] FIR applied (N=${N} taps).`);
+    _setText('filter-info', 'Designed at ' + audioCtx.sampleRate + ' Hz · ' +
+        (500 * impulse.length / audioCtx.sampleRate).toFixed(2) + ' ms group delay per connected FIR');
 }
 
-function _setIdentityFIR() {
-    if (!audioCtx || !firConvolver) return;
-    const irBuf  = audioCtx.createBuffer(1, FFT_SIZE, audioCtx.sampleRate);
-    irBuf.getChannelData(0)[0] = 1.0;
-    firConvolver.buffer = irBuf;
+function exportColumns(file, header, rows) {
+    const csv = [header, ...rows.map(row => row.join(','))].join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function playReference() {
+    if (!audioCtx) initAudioContext();
+    const fs = audioCtx.sampleRate;
+    const buffer = audioCtx.createBuffer(1, fs * 6, fs);
+    const signal = buffer.getChannelData(0);
+    for (let n = 0; n < signal.length; ++n) {
+        const t = n / fs;
+        const edge = Math.min(1, n / (0.01 * fs), (signal.length - 1 - n) / (0.01 * fs));
+        signal[n] = edge * (0.08 * Math.sin(2 * Math.PI * 440 * t) +
+                            0.04 * Math.sin(2 * Math.PI * 4000 * t));
+    }
+    audioBuffer = buffer;
+    _setText('file-info', 'Generated pair · 440 Hz + 4 kHz · 6 s');
+    document.getElementById('btn-play-file').disabled = false;
+    document.getElementById('btn-play-file').click();
 }
 
 // ─── 10. UI Wiring ─────────────────────────────────────────────────────────────
@@ -723,12 +752,19 @@ function onPageLoad() {
     // ── Canvas inits ─────────────────────────────────────────────────────
     const spectroEl = document.getElementById('spectrogram-canvas');
     const firEl     = document.getElementById('fir-canvas');
-    if (spectroEl) initSpectrogram(spectroEl);
-    if (firEl)     initFIRDesigner(firEl);
+    if (spectroEl) {
+        spectroEl.width = Math.max(320, Math.round(spectroEl.clientWidth));
+        initSpectrogram(spectroEl);
+    }
+    if (firEl) {
+        firEl.width = Math.max(400, Math.round(firEl.clientWidth));
+        initFIRDesigner(firEl);
+    }
 
     // ── Pipeline editor ──────────────────────────────────────────────────
     const pipelineCanvas = document.getElementById('pipeline-canvas');
     if (pipelineCanvas) {
+        pipelineCanvas.width = Math.max(500, Math.round(pipelineCanvas.clientWidth));
         pipelineEditor = new PipelineEditor(pipelineCanvas, (spec) => {
             currentPipeline = spec;
             if (audioCtx) _buildAudioGraph(spec);
@@ -777,20 +813,59 @@ function onPageLoad() {
         }
     }
 
+    document.getElementById('btn-reference').onclick = playReference;
+    document.getElementById('monitor').onchange = e => {
+        if (playback && mediaStream) playback.gain.value = e.target.checked ? 1 : 0;
+    };
+    document.getElementById('chk-loop').onchange = e => {
+        if (sourceNode && 'loop' in sourceNode) sourceNode.loop = e.target.checked;
+    };
+    document.getElementById('save-spectrum').onclick = () => {
+        if (!lastSpectrum) return;
+        exportColumns('spectrum.csv', 'bin,frequency_hz,amplitude_dbfs',
+            Array.from(lastSpectrum, (v,k) => [k, k * audioCtx.sampleRate / FFT_SIZE, v]));
+    };
+    document.getElementById('save-fir').onclick = () => {
+        const taps = DSPCore.designFIR(firMagnitude);
+        exportColumns('fir.csv','sample,coefficient,sample_rate_hz',
+            Array.from(taps, (v,n) => [n, v, audioCtx?.sampleRate ?? 44100]));
+    };
+    document.querySelectorAll('[data-fir]').forEach(button => {
+        button.onclick = () => {
+            const fs = audioCtx?.sampleRate ?? 44100;
+            const low = button.dataset.fir === 'low';
+            for (let k = 0; k < firMagnitude.length; ++k) {
+                firMagnitude[k] = Number((k * fs / FFT_SIZE < 1000) === low);
+            }
+            _drawFIRCurve();
+            applyFIRFilter();
+        };
+    });
+
     // ── Mic controls ─────────────────────────────────────────────────────
     document.getElementById('btn-start-mic').addEventListener('click', async () => {
         try {
+            document.getElementById('btn-start-mic').disabled = true;
+            document.getElementById('btn-reference').disabled = true;
+            document.getElementById('btn-load-file').disabled = true;
             _setStatus('Initialising…', '#ffa500');
             if (!audioCtx) initAudioContext();
             stopFilePlayback();
+            document.getElementById('btn-play-file').disabled = true;
             await startMicrophone();
             _setStatus('● Live Mic', '#4caf50');
             document.getElementById('btn-start-mic').disabled = true;
             document.getElementById('btn-stop-mic').disabled  = false;
         } catch (err) {
+            stopMicrophone();
+            document.getElementById('btn-start-mic').disabled = false;
             _setStatus('✖ Error', '#f44336');
             alert(`AcousticLens error: ${err.message}`);
             console.error(err);
+        } finally {
+            document.getElementById('btn-reference').disabled = false;
+            document.getElementById('btn-load-file').disabled = false;
+            document.getElementById('btn-play-file').disabled = !audioBuffer;
         }
     });
 
@@ -814,6 +889,7 @@ function onPageLoad() {
             await loadAudioFile(file);
             _setStatus('✓ File loaded', '#4caf50');
         } catch (err) {
+            document.getElementById('file-progress').style.display = 'none';
             _setStatus('✖ Decode error', '#f44336');
             alert(`Failed to decode audio file: ${err.message}`);
             console.error(err);
@@ -828,15 +904,20 @@ function onPageLoad() {
         document.getElementById('btn-stop-mic').disabled  = true;
         playAudioFile();
         _setStatus('▶ Playing', '#4caf50');
-        document.getElementById('btn-record-out').disabled = false;
+        if (window.MediaRecorder && (!mediaRecorder || mediaRecorder.state === 'inactive')) document.getElementById('btn-record-out').disabled = false;
     });
 
     document.getElementById('btn-stop-file').addEventListener('click', () => {
         stopFilePlayback();
         _setStatus('■ Stopped', '#8b949e');
-        document.getElementById('btn-record-out').disabled = false;
+        if (window.MediaRecorder && (!mediaRecorder || mediaRecorder.state === 'inactive')) document.getElementById('btn-record-out').disabled = false;
     });
 
+    if (!window.MediaRecorder) {
+        const button = document.getElementById('btn-record-out');
+        button.disabled = true;
+        button.title = 'MediaRecorder unavailable in this browser';
+    }
     // ── Recording controls ────────────────────────────────────────────────
     document.getElementById('btn-record-out').addEventListener('click', startRecording);
     document.getElementById('btn-stop-record').addEventListener('click', stopRecording);
@@ -848,7 +929,7 @@ function onPageLoad() {
         if (firMagnitude) {
             firMagnitude.fill(1.0);
             _drawFIRCurve();
-            _setIdentityFIR();
+            applyFIRFilter();
         }
     });
 

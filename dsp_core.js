@@ -43,6 +43,7 @@
  * @returns {Float64Array} Hamming window coefficients, length N.
  */
 function hammingWindow(N) {
+    if (!Number.isInteger(N) || N < 2) throw new RangeError('Expected at least two samples');
     const w = new Float64Array(N);
     const denom = N - 1;
     for (let n = 0; n < N; n++) {
@@ -111,6 +112,9 @@ function applyWindow(signal, window) {
  * @param {Float64Array} im - Imaginary part of the input/output (same length).
  */
 function fft(re, im) {
+    if (re.length !== im.length || !re.length || (re.length & (re.length - 1))) {
+        throw new RangeError('FFT requires equal, nonempty power-of-two buffers');
+    }
     const N = re.length;
 
     // ── Bit-reversal permutation ─────────────────────────────────────────
@@ -220,7 +224,9 @@ function computeMagnitudeDb(re, im, windowGain) {
     const norm = (N / 2.0) * cg;      // full-scale sine normalisation factor
     const result = new Float64Array(bins);
     for (let k = 0; k < bins; k++) {
-        const mag = Math.sqrt(re[k] * re[k] + im[k] * im[k]) / norm;
+        // DC and Nyquist are their own negative-frequency partners.
+        const divisor = (k === 0 || k === N / 2) ? 2 * norm : norm;
+        const mag = Math.hypot(re[k], im[k]) / divisor;
         result[k] = 20.0 * Math.log10(Math.max(mag, 1e-12));
     }
     return result;
@@ -628,6 +634,52 @@ function frequencyAxis(N, fs) {
     return axis;
 }
 
+/**
+ * Integer delay grid with a real, even zero-phase spectrum.
+ * Multiplication by (-1)^k shifts by N/2. The periodic Hann has unit
+ * center and zero left endpoint. In frequency this averages neighboring
+ * samples with weights 1/4, 1/2, 1/4. No division by DC is needed.
+ */
+function designFIR(magnitude) {
+    const N = 2 * (magnitude.length - 1);
+    if (N < 4 || (N & (N - 1))) throw new RangeError('Expected N/2+1 frequency samples');
+    const re = new Float64Array(N), im = new Float64Array(N);
+    for (let k = 0; k <= N / 2; ++k) {
+        const value = magnitude[k];
+        if (!Number.isFinite(value) || value < 0 || value > 1) throw new RangeError('Gain must be in [0,1]');
+        re[k] = (k % 2 ? -1 : 1) * value;
+        if (k > 0) re[N - k] = re[k];
+    }
+    ifft(re, im);
+    for (let n = 0; n < N; ++n) re[n] *= 0.5 - 0.5 * Math.cos(2 * Math.PI * n / N);
+    return re;
+}
+
+// Log-parabolic interpolation assumes an isolated, interior spectral peak.
+function peakEstimate(db, fs) {
+    let k = 1;
+    for (let i = 2; i < db.length; ++i) if (db[i] > db[k]) k = i;
+    if (!(db[k] > -120)) return null;
+    let shift = 0;
+    if (k > 1 && k < db.length - 1) {
+        const curvature = db[k-1] - 2 * db[k] + db[k+1];
+        if (curvature < 0) shift = Math.max(-0.5, Math.min(0.5,
+            0.5 * (db[k-1] - db[k+1]) / curvature));
+    }
+    return { bin: k, hz: (k + shift) * fs / (2 * (db.length - 1)), binDb: db[k] };
+}
+
+// Pool every bin once. Sampling just one of four bins would hide narrow tones.
+function displayBands(db, count) {
+    if (!Number.isInteger(count) || count < 1 || count > db.length) throw new RangeError('Invalid band count');
+    const bands = new Float64Array(count).fill(-Infinity);
+    for (let k = 0; k < db.length; ++k) {
+        const i = Math.floor(k * count / db.length);
+        bands[i] = Math.max(bands[i], db[k]);
+    }
+    return bands;
+}
+
 // ─── Public API (browser global + Node.js compatible) ────────────────────────
 // Attaches to globalThis so the object is accessible as `DSPCore` in both
 // a browser window (globalThis === window) and a Node.js eval context.
@@ -638,6 +690,9 @@ globalThis.DSPCore = Object.freeze({
     applyWindow,
     fft,
     ifft,
+    designFIR,
+    displayBands,
+    peakEstimate,
     computeMagnitudeDb,
     windowCoherentGain,
     magnitudeToColor,
