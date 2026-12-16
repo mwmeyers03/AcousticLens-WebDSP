@@ -2,6 +2,8 @@
 
 A browser signal chain with a canvas patch editor, generated reference tones, spectrogram, interactive FIR designer, output recording and numerical exports. Audio is processed locally with Web Audio and JavaScript. No build or external DSP package is required.
 
+[Open the studio](https://mwmeyers03.github.io/AcousticLens-WebDSP/) · [Check the FFT measurement](https://mwmeyers03.github.io/notes/lens.html)
+
 ## A repeatable listening test
 
 1. Open `index.html` and select **Play test tones** at a comfortable output level. The synthetic signal combines a 440 Hz sine at amplitude 0.08 with a 4 kHz sine at 0.04, with short fades. Enable **Loop** for a longer comparison. This replaces the loaded playback buffer.

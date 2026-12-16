@@ -27,14 +27,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check numeric DSP behavior
+        run: node --test tests/dsp.test.cjs
+
+      - name: Assemble static studio
+        run: |
+          mkdir -p site
+          cp index.html app.js dsp_core.js pipeline.js visualizer.js .nojekyll site/
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Upload static site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload the whole repository root (index.html, dsp_core.js, app.js)
-          path: '.'
+          # Only the reviewed browser runtime belongs in the Pages artifact.
+          path: './site'
 
       - name: Deploy to GitHub Pages
         id: deployment
