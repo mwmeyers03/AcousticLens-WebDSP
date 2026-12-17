@@ -159,6 +159,7 @@ function _connectSource(src) {
  */
 function _disconnectSource() {
     isRunning = false;
+    drawScope?.();
     if (animFrameId !== null) {
         cancelAnimationFrame(animFrameId);
         animFrameId = null;
@@ -399,6 +400,7 @@ function playAudioFile() {
             document.getElementById('btn-play-file').disabled  = false;
             document.getElementById('btn-stop-file').disabled  = true;
             isRunning = false;
+            drawScope?.();
         }
     };
     if (audioCtx.state === "suspended") audioCtx.resume();
@@ -490,6 +492,7 @@ function processFrame() {
 
     _renderSpectrogramColumn(magnitudeDb);
     lastSpectrum = magnitudeDb;
+    drawScope();
     document.getElementById('save-spectrum').disabled = false;
     _updateAnalysisDisplay(magnitudeDb, timeData);
 
@@ -725,6 +728,10 @@ function exportColumns(file, header, rows) {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+function referenceSample(t) {
+    return 0.08 * Math.sin(2 * Math.PI * 440 * t) + 0.04 * Math.sin(2 * Math.PI * 4000 * t);
+}
+
 function playReference() {
     if (!audioCtx) initAudioContext();
     const fs = audioCtx.sampleRate;
@@ -733,8 +740,7 @@ function playReference() {
     for (let n = 0; n < signal.length; ++n) {
         const t = n / fs;
         const edge = Math.min(1, n / (0.01 * fs), (signal.length - 1 - n) / (0.01 * fs));
-        signal[n] = edge * (0.08 * Math.sin(2 * Math.PI * 440 * t) +
-                            0.04 * Math.sin(2 * Math.PI * 4000 * t));
+        signal[n] = edge * referenceSample(t);
     }
     audioBuffer = buffer;
     _setText('file-info', 'Generated pair · 440 Hz + 4 kHz · 6 s');
@@ -748,7 +754,31 @@ function playReference() {
  * Entry point — called from DOMContentLoaded.
  * Defers AudioContext creation to the first user gesture (W3C Autoplay Policy).
  */
+let drawScope;
 function onPageLoad() {
+    drawScope = initScope();
+    const presets = document.querySelectorAll('[data-fir], #btn-reset-fir');
+    function selectPreset(active) {
+        for (const button of presets) button.setAttribute('aria-pressed', String(button === active));
+    }
+    for (const button of presets) button.addEventListener('click', () => selectPreset(button));
+    document.getElementById('fir-canvas').addEventListener('pointerdown', () => selectPreset(null));
+    function showRouting(spec) {
+        const reached = new Set(spec.blocks.filter(b=>b.type==='SOURCE').map(b=>b.id));
+        const audible = new Set(spec.blocks.filter(b=>b.type==='OUTPUT').map(b=>b.id));
+        for(let i=0; i<spec.blocks.length; i++) {
+            for(const {fromId,toId} of spec.connections) {
+                if(reached.has(fromId)) reached.add(toId);
+                if(audible.has(toId)) audible.add(fromId);
+            }
+        }
+        const connected = spec.blocks.filter(b=>reached.has(b.id)&&audible.has(b.id));
+        const n = connected.filter(b=>b.type==='FIR').length;
+        const info = !connected.length ? 'No path to output' : n ? n + ' FIR on signal path' : 'FIR bypassed';
+        document.getElementById('routing').textContent = info;
+        document.querySelector('.listen').title = info;
+        document.getElementById('route-warning').textContent = n ? '' : info+' · Check the signal chain below.';
+    }
     // ── Canvas inits ─────────────────────────────────────────────────────
     const spectroEl = document.getElementById('spectrogram-canvas');
     const firEl     = document.getElementById('fir-canvas');
@@ -764,12 +794,14 @@ function onPageLoad() {
     // ── Pipeline editor ──────────────────────────────────────────────────
     const pipelineCanvas = document.getElementById('pipeline-canvas');
     if (pipelineCanvas) {
-        pipelineCanvas.width = Math.max(500, Math.round(pipelineCanvas.clientWidth));
+        pipelineCanvas.width = Math.max(510, Math.round(pipelineCanvas.clientWidth));
         pipelineEditor = new PipelineEditor(pipelineCanvas, (spec) => {
             currentPipeline = spec;
+            showRouting(spec);
             if (audioCtx) _buildAudioGraph(spec);
         });
         currentPipeline = pipelineEditor.getGraphSpec();
+        showRouting(currentPipeline);
 
         // Add-block toolbar buttons
         document.querySelectorAll('.btn-add-block').forEach(btn => {
@@ -794,6 +826,14 @@ function onPageLoad() {
     // ── Visualizer ───────────────────────────────────────────────────────
     const vizCanvas = document.getElementById('visualizer-canvas');
     if (vizCanvas) {
+        new ResizeObserver(() => {
+            const width = Math.max(510, pipelineCanvas.clientWidth);
+            if (width !== pipelineCanvas.width) pipelineEditor.resize(width);
+            if (firEl.clientWidth && firEl.width !== firEl.clientWidth) {
+                firEl.width = firEl.clientWidth;
+                _drawFIRCurve();
+            }
+        }).observe(document.querySelector('main'));
         visualizer = new Visualizer(vizCanvas);
         visualizer.start();
 

@@ -346,51 +346,113 @@
     #filter-info{color:var(--cyan)}
     @media(max-width:620px){.metrics{grid-template-columns:1fr 1fr} .panel{padding:12px} body{padding:10px} #block-params-modal{min-width:0;width:94vw} .metric-value{font-size:1rem}}
   </style>
+  <link rel="stylesheet" href="studio.css">
+  <meta name="description" content="Listen to two tones, draw an FIR filter and inspect the live FFT in Michael Meyers’ browser audio lab.">
+  <link rel="canonical" href="https://mwmeyers03.github.io/AcousticLens-WebDSP/">
 </head>
 <body>
 
 <!-- ── Header ─────────────────────────────────────────────────────────────── -->
 <header>
-  <h1>AcousticLens — Real-Time DSP Studio</h1>
-  <p>
-    Interactive Signal Chain &nbsp;·&nbsp; Ambient Visualizer &nbsp;·&nbsp;
-    STFT Spectrogram &nbsp;·&nbsp; FIR Filter Designer &nbsp;·&nbsp;
-    File Upload &amp; Output Recording &nbsp;|&nbsp;
-    Vanilla JS + Web Audio API &nbsp;·&nbsp; Zero external DSP libraries
-  </p>
+  <nav><a href="https://mwmeyers03.github.io/#project-lens">← Michael Meyers</a><a href="https://github.com/mwmeyers03/AcousticLens-WebDSP">View source ↗</a></nav>
+  <h1><svg width="42" height="42" viewBox="0 0 42 42" fill="none" stroke="#5de7d4" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M3 19v5m7-12v18m7-25v32m7-24v16m7-20v24m7-15v6"/></svg>AcousticLens</h1>
+  <p>Play the two tones, then switch filters. Low-pass keeps the 440 Hz note. High-pass isolates the 4 kHz whistle.</p>
 </header>
-
-<!-- ── Audio Source ────────────────────────────────────────────────────────── -->
-<div class="panel">
-  <div class="panel-title">Audio Source</div>
-  <div class="controls">
+<main>
+<section class="panel" aria-label="Listen and measure">
+  <div class="listen">
     <button id="btn-reference">▶ Play test tones</button>
-    <button id="btn-start-mic">🎤&nbsp; Start Mic</button>
-    <button id="btn-stop-mic" disabled>■&nbsp; Stop Mic</button>
-    <label><input type="checkbox" id="monitor"> Monitor mic (headphones)</label>
-    <span class="ctrl-sep"></span>
-    <button id="btn-load-file">📁&nbsp; Load File…</button>
-    <input type="file" id="file-input" accept="audio/*" hidden>
-    <button id="btn-play-file" disabled>▶&nbsp; Play</button>
-    <button id="btn-stop-file" disabled>■&nbsp; Stop File</button>
+    <button id="btn-stop-file" disabled>■ Stop playback</button>
     <label class="toggle-label" title="Loop file playback">
       <input type="checkbox" id="chk-loop"> <span class="toggle-track"></span> Loop
     </label>
+    <button aria-pressed="true" id="btn-reset-fir">All-pass</button>
+    <button aria-pressed="false" data-fir="low">1 kHz low-pass</button>
+    <button aria-pressed="false" data-fir="high">1 kHz high-pass</button>
+    <span id="status-text" role="status">Idle</span>
+  </div>
+  <div id="route-warning" role="status"></div>
+  <div class="readout"><span id="scope-label"></span><span>FFT · dBFS / Hz</span></div>
+  <canvas id="scope" aria-label="Log-frequency spectrum. Gold markers indicate 440 Hz and 4 kHz."></canvas>
+  <div class="metrics">
+    <div class="metric-card">
+      <div class="metric-label">Peak Frequency</div>
+      <div class="metric-value" id="peak-freq-value">— Hz</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Peak bin amplitude</div>
+      <div class="metric-value" id="bin-value">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Frame RMS</div>
+      <div class="metric-value" id="rms-value">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Sample Rate (f<sub>s</sub>)</div>
+      <div class="metric-value" id="sample-rate-value">— Hz</div>
+    </div>
+  </div>
+  <div class="controls aux">
+    <button id="btn-start-mic"> Start Mic</button>
+    <button id="btn-stop-mic" disabled>■&nbsp; Stop Mic</button>
+    <label><input type="checkbox" id="monitor"> Monitor mic (headphones)</label>
     <span class="ctrl-sep"></span>
-    <button id="btn-record-out">⏺&nbsp; Record Output</button>
+    <button id="btn-load-file"> Load File…</button>
+    <input type="file" id="file-input" accept="audio/*" hidden>
+    <button id="btn-play-file" disabled>▶&nbsp; Play</button>
+
+    <span class="ctrl-sep"></span>
+    <button id="btn-record-out"> Record Output</button>
     <button id="btn-stop-record" disabled>■&nbsp; Stop Rec</button>
-    <button id="btn-download-rec" disabled>⬇&nbsp; Download</button>
-    <span id="status-text">○&nbsp; Idle</span>
+    <button id="btn-download-rec" disabled> Download</button>
   </div>
   <div id="file-info"></div>
   <progress id="file-progress" value="0" max="1"></progress>
+  <p class="hint">Audio stays on this device. Use headphones for mic monitoring. Measurements are digital levels before monitoring. The preview shows the unfiltered input.</p>
+</section>
+<!-- ── Phase 2: FIR Filter Designer ─────────────────────────────────────────── -->
+<div class="panel">
+  <div class="panel-title">
+    FIR filter designer
+    <span>(Draw magnitude response &nbsp;→&nbsp; IFFT &nbsp;→&nbsp; ConvolverNode)</span>
+    <span style="color:var(--muted);">Connect the FIR block in the patch editor to hear changes.</span>
+  </div>
+  <canvas id="fir-canvas" width="1024" height="180"
+          aria-label="FIR filter designer — draw the desired frequency response"></canvas>
+  <div class="controls" style="margin-top:7px;">
+
+    <button id="save-fir">Export taps CSV</button>
+    <button id="btn-apply-fir">⚙&nbsp; Apply FIR</button>
+
+  </div>
+  <p class="fir-hint">
+    Compare the 440 Hz and 4 kHz test tones through the two filters. Draw a custom gain curve to change the response in every connected FIR block.
+    <br><span id="filter-info">Before playback, the editor assumes 44,100 Hz. Starting audio selects the device rate.</span>
+  </p>
+</div>
+
+<!-- ── Phase 1: Spectrogram ───────────────────────────────────────────────── -->
+<div class="panel">
+  <div class="panel-title">
+    Spectrogram
+    <span>(Hamming window &nbsp;·&nbsp; Cooley–Tukey DIT FFT &nbsp;·&nbsp; N = 2048)</span><button id="save-spectrum" disabled>Export last spectrum CSV</button>
+  </div>
+  <canvas id="spectrogram-canvas" width="1024" height="240"
+          aria-label="Real-time spectrogram display"></canvas>
+  <div class="legend">
+    <span><span class="legend-swatch" style="background:#000;border:1px solid #333;"></span>−120 dBFS</span>
+    <span><span class="legend-swatch" style="background:#3c0064;"></span>−90 dBFS</span>
+    <span><span class="legend-swatch" style="background:#be1e2d;"></span>−60 dBFS</span>
+    <span><span class="legend-swatch" style="background:#ffa500;"></span>−30 dBFS</span>
+    <span><span class="legend-swatch" style="background:#ffffd2;border:1px solid #555;"></span>0 dBFS</span>
+  </div>
 </div>
 
 <!-- ── Signal Chain ─────────────────────────────────────────────────────────── -->
 <div class="panel">
   <div class="panel-title">
-    Signal Chain
-    <span>(Drag output port → input port to connect &nbsp;·&nbsp; Right-click to delete &nbsp;·&nbsp; Double-click to edit)</span>
+    Signal chain <span id="routing" role="status"></span>
+
   </div>
   <div id="pipeline-toolbar">
     <span style="font-size:0.68rem;color:var(--muted);margin-right:4px;">Add:</span>
@@ -411,8 +473,8 @@
     <div class="sep"></div>
     <button id="btn-reset-pipeline" class="danger">↺&nbsp; Reset Chain</button>
   </div>
-  <canvas id="pipeline-canvas" width="1200" height="300"
-          aria-label="Signal chain block diagram editor"></canvas>
+  <div class="patch-scroll"><canvas id="pipeline-canvas" width="1200" height="250"
+          aria-label="Signal chain block diagram editor"></canvas></div>
   <p class="hint">
     Click and drag blocks · Drag the right circle (output port) to a left circle (input port) to connect ·
     Double-click a block to edit parameters · Right-click a block or wire to delete
@@ -437,7 +499,7 @@
     Ambient Visualizer
     <div class="right">
       <label class="toggle-label" title="Party mode — reactive background &amp; colours">
-        <input type="checkbox" id="chk-party-mode"> <span class="toggle-track"></span> 🎉 Party Mode
+        <input type="checkbox" id="chk-party-mode"> <span class="toggle-track"></span> Reactive colors
       </label>
     </div>
   </div>
@@ -451,78 +513,9 @@
           aria-label="Audio visualizer display"></canvas>
 </div>
 
-<!-- ── Phase 1: Spectrogram ───────────────────────────────────────────────── -->
-<div class="panel">
-  <div class="panel-title">
-    STFT Spectrogram
-    <span>(Hamming window &nbsp;·&nbsp; Cooley–Tukey DIT FFT &nbsp;·&nbsp; N = 2048)</span>
-  </div>
-  <canvas id="spectrogram-canvas" width="1024" height="240"
-          aria-label="Real-time spectrogram display"></canvas>
-  <div class="legend">
-    <span><span class="legend-swatch" style="background:#000;border:1px solid #333;"></span>−120 dBFS</span>
-    <span><span class="legend-swatch" style="background:#3c0064;"></span>−90 dBFS</span>
-    <span><span class="legend-swatch" style="background:#be1e2d;"></span>−60 dBFS</span>
-    <span><span class="legend-swatch" style="background:#ffa500;"></span>−30 dBFS</span>
-    <span><span class="legend-swatch" style="background:#ffffd2;border:1px solid #555;"></span>0 dBFS</span>
-  </div>
-</div>
-
-<!-- ── Phase 2: FIR Filter Designer ─────────────────────────────────────────── -->
-<div class="panel">
-  <div class="panel-title">
-    Interactive FIR Filter Designer
-    <span>(Draw magnitude response &nbsp;→&nbsp; IFFT &nbsp;→&nbsp; ConvolverNode)</span>
-    <span style="color:var(--muted);">Active only when a <strong style="color:var(--cyan);">FIR</strong> block is present in the chain above</span>
-  </div>
-  <canvas id="fir-canvas" width="1024" height="180"
-          aria-label="FIR filter designer — draw the desired frequency response"></canvas>
-  <div class="controls" style="margin-top:7px;">
-    <button data-fir="low">1 kHz low-pass</button>
-    <button data-fir="high">1 kHz high-pass</button>
-    <button id="save-fir">Export taps CSV</button>
-    <button id="btn-apply-fir">⚙&nbsp; Apply FIR</button>
-    <button id="btn-reset-fir">↺&nbsp; Reset All-Pass</button>
-  </div>
-  <p class="fir-hint">
-    Compare the 440 Hz and 4 kHz test tones through the two filters. Draw a custom gain curve to change the response in every connected FIR block.
-    <br><span id="filter-info">Before playback, the editor assumes 44,100 Hz. Starting audio selects the device rate.</span>
-  </p>
-</div>
-
-<!-- ── Phase 3: Analysis Metrics ─────────────────────────────────────────────── -->
-<div class="panel">
-  <div class="panel-title">
-    Output measurements
-    <span>Unweighted · peak and frame RMS · no calibration</span>
-    <button id="save-spectrum" disabled>Export last spectrum CSV</button>
-  </div>
-  <div class="metrics">
-    <div class="metric-card">
-      <div class="metric-label">Peak Frequency</div>
-      <div class="metric-value" id="peak-freq-value">— Hz</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Peak bin amplitude</div>
-      <div class="metric-value" id="bin-value">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Frame RMS</div>
-      <div class="metric-value" id="rms-value">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Sample Rate (f<sub>s</sub>)</div>
-      <div class="metric-value" id="sample-rate-value">— Hz</div>
-    </div>
-  </div>
-</div>
-
-<!-- ── Footer ──────────────────────────────────────────────────────────────── -->
-<footer>
-  AcousticLens &nbsp;·&nbsp; No external DSP libraries &nbsp;·&nbsp; Vanilla JS &nbsp;·&nbsp; Web Audio API<br>
-  Harris 1978 (Proc. IEEE) &nbsp;·&nbsp; Cooley &amp; Tukey 1965 &nbsp;·&nbsp; Shannon 1949
-</footer>
-
+</main>
+<footer><a href="https://mwmeyers03.github.io/notes/lens.html">Read the FFT verification study →</a><br>Michael Meyers · Web Audio · JavaScript</footer>
+<script src="spectrum.js"></script>
 <!-- Load modules: DSP core → Pipeline → Visualizer → App -->
 <script src="dsp_core.js"></script>
 <script src="pipeline.js"></script>

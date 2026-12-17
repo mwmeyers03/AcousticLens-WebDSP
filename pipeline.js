@@ -301,6 +301,13 @@ class PipelineEditor {
         this._emitChange();
     }
 
+    resize(width) {
+        const scale = (width - this.BW - 60) / (this.canvas.width - this.BW - 60);
+        for (const b of this.blocks) b.x = Math.max(10, Math.min(width-this.BW-10, 30 + (b.x - 30)*scale));
+        this.canvas.width = width;
+        this._render();
+    }
+
     // ── Private helpers ─────────────────────────────────────────────────────
 
     _createBlock(type, x, y) {

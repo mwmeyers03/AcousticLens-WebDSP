@@ -31,9 +31,7 @@ jobs:
         run: node --test tests/dsp.test.cjs
 
       - name: Assemble static studio
-        run: |
-          mkdir -p site
-          cp index.html app.js dsp_core.js pipeline.js visualizer.js .nojekyll site/
+        run: node build.cjs
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -47,3 +45,14 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  verify:
+    needs: deploy
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node build.cjs
+      - name: Compare both live sites with the tested runtime
+        run: node tests/release.mjs

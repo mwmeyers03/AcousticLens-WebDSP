@@ -1,6 +1,9 @@
 {
   "version": 2,
-  "public": true,
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node --test tests/dsp.test.cjs && node build.cjs",
+  "outputDirectory": "site",
   "cleanUrls": true,
   "trailingSlash": false,
   "headers": [

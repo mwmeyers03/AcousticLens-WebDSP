@@ -45,5 +45,8 @@ In muted headless Edge, the generated pair produced about 439.7 Hz on all-pass, 
 | `app.js` | Browser audio routing, controls, device rates, CSV exports and recording |
 | `visualizer.js` | Waveform and animated spectrum views |
 | `index.html` | Static interface, local scripts and styles |
+| `spectrum.js` | Log-frequency display with a generated two-tone preview and a live or held output frame |
 
-The existing Pages workflow publishes the repository root on a push to the default branch when GitHub Pages is enabled. Keep personal audio and test captures outside the repository.
+## Publishing and checking a release
+
+GitHub Pages and [Vercel](https://acoustic-lens.vercel.app/) run the numerical tests and `node build.cjs` to copy only the browser runtime to `site/`. The release check requests each public file on both domains and compares the contents with the build. To repeat it locally, run `node build.cjs` followed by `node tests/release.mjs` using Node 22 or later.
